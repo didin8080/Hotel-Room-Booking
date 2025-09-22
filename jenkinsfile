@@ -1,0 +1,96 @@
+pipeline {
+    agent any
+    tools{
+        jdk 'java17'
+        nodejs 'node24'
+    }
+    environment{
+        SCANNER_HOME=tool 'sonar-scanner'
+    }
+
+    stages {
+        stage('Clean Workspace') {
+            steps {
+                cleanWs()
+            }
+        }
+        stage('git checkout') {
+            steps {
+                git branch: 'main', url: 'https://github.com/didin2003/React-Project-Hotel-Room-Booking.git'
+            }
+        }
+        stage('SonarQube analysis') {
+            steps {
+                 withSonarQubeEnv('sonar-server') {
+                     sh """
+                         $SCANNER_HOME/bin/sonar-scanner \
+                         -Dsonar.projectKey=hotel \
+                         -Dsonar.sources=. \
+                         -Dsonar.host.url=http://54.177.77.48:9000 \
+                     """
+                 }
+            }
+        }
+        stage('Code Quality Gate') {
+            steps {
+                script{
+                    waitForQualityGate abortPipeline: false, credentialsId: 'sonar-token'
+                }
+            }
+        }
+        stage('Install Dependencies') {
+            steps {
+                sh """
+                cd react-beach-resort-dev
+                npm install
+                """
+            }
+        }
+        stage('OWASP FS SCAN') {
+            steps {
+                dependencyCheck additionalArguments: '--scan ./ --disableYarnAudit --disableNodeAudit --update -n', odcInstallation: 'DP-Check'
+                dependencyCheckPublisher pattern: '**/dependency-check-report.xml'
+                }
+        }
+        stage('Trivy file scan') {
+            steps {
+                sh "trivy fs . > trivy.txt"
+            }
+        }
+        stage('Build docker image') {
+            steps {
+                sh "docker build -t hotel ."
+            }
+        }
+        stage('Tag and push') {
+            steps {
+                script{
+                    withDockerRegistry(credentialsId: 'docker') {
+                        sh "docker tag hotel didin8080/hotel:latest "
+                        sh "docker push didin8080/hotel:latest "
+                    }
+                }
+            }
+        }
+        stage('Docker scout image') {
+            steps {
+                script{
+                     withDockerRegistry(credentialsId: 'docker') {
+                    sh "docker-scout quickview didin8080/hotel:latest"
+                    sh "docker-scout cves didin8080/hotel:latest"
+                    sh "docker-scout recommendations didin8080/hotel:latest"
+                    }
+                }
+            }
+        }
+        stage('build to container') {
+            steps {
+                sh """
+                docker stop hotel || true
+                docker rm hotel || true
+                docker run -d --name hotel -p 3000:3000 didin8080/hotel:latest
+                """
+            }
+        }
+    }
+}
